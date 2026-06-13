@@ -1,0 +1,103 @@
+---
+# Authelia configuration for homelab-auth.
+# Requires Authelia 4.38+ (docker image tag: authelia:4).
+# Go template functions ({{ env "VAR" }}) are used so DOMAIN and LLDAP_BASE_DN
+# are read from environment variables — set them in .env alongside docker-compose.yml.
+
+server:
+  address: "tcp://:9091"
+
+log:
+  level: info
+  format: text
+
+# ---------------------------------------------------------------------------
+# Authentication backend: lldap
+# ---------------------------------------------------------------------------
+authentication_backend:
+  password_reset:
+    disable: false
+  refresh_interval: 1m
+  ldap:
+    implementation: lldap
+    address: "ldap://lldap:3890"
+    timeout: 5s
+    start_tls: false
+    base_dn: '{{ env "LLDAP_BASE_DN" | default "dc=homelab,dc=local" }}'
+    # Bind as lldap's built-in admin account.
+    user: 'uid=admin,ou=people,{{ env "LLDAP_BASE_DN" | default "dc=homelab,dc=local" }}'
+    # Password: AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD env var (set in docker-compose).
+    attributes:
+      group_name: cn
+      mail: mail
+      display_name: displayName
+
+# ---------------------------------------------------------------------------
+# Session — Redis-backed, scoped to the root domain so a single login works
+# across all subdomains.
+# ---------------------------------------------------------------------------
+session:
+  name: homelab_session
+  same_site: lax
+  inactivity: 30m
+  expiration: 8h
+  remember_me: 30d
+  cookies:
+    - name: homelab_session
+      # Root domain so the cookie is shared across all *.DOMAIN subdomains.
+      domain: '{{ env "DOMAIN" }}'
+      authelia_url: 'https://auth.{{ env "DOMAIN" }}'
+      default_redirect_url: 'https://{{ env "DOMAIN" }}'
+  redis:
+    host: redis
+    port: 6379
+
+# ---------------------------------------------------------------------------
+# Storage — SQLite in the /data volume (swap to postgres for HA setups).
+# ---------------------------------------------------------------------------
+storage:
+  # encryption_key: AUTHELIA_STORAGE_ENCRYPTION_KEY env var (set in docker-compose).
+  local:
+    path: "/data/db.sqlite3"
+
+# ---------------------------------------------------------------------------
+# Notifier — writes to file; configure SMTP for email-based password resets.
+# ---------------------------------------------------------------------------
+notifier:
+  filesystem:
+    filename: "/data/notifications.txt"
+
+# ---------------------------------------------------------------------------
+# Access control
+#
+# Add a rule here for every app you protect with the 'authelia' Traefik
+# middleware. The domain must match the Host rule in that app's Traefik labels.
+#
+# Policy levels: bypass | one_factor | two_factor
+# ---------------------------------------------------------------------------
+access_control:
+  default_policy: deny
+  rules:
+    # Authelia's own portal is always reachable without auth.
+    - domain: 'auth.{{ env "DOMAIN" }}'
+      policy: bypass
+
+    # lldap admin UI — only users in the lldap_admins LDAP group.
+    - domain: 'lldap.{{ env "DOMAIN" }}'
+      subject: "group:lldap_admins"
+      policy: one_factor
+
+    # -----------------------------------------------------------------------
+    # Add your apps below. Example:
+    #
+    # - domain: 'openledger.{{ env "DOMAIN" }}'
+    #   policy: one_factor
+    #
+    # - domain: 'grafana.{{ env "DOMAIN" }}'
+    #   policy: one_factor
+    #
+    # For an app that only specific groups should access:
+    # - domain: 'admin-panel.{{ env "DOMAIN" }}'
+    #   subject: "group:admins"
+    #   policy: one_factor
+    # -----------------------------------------------------------------------

@@ -1,0 +1,130 @@
+# homelab-auth — shared SSO stack for the homelab.
+# Runs Traefik (internal router), Authelia (auth portal), lldap (user directory), Redis.
+#
+# Prerequisites — run once before first `docker compose up`:
+#   docker network create proxy
+#
+# NPM integration — in Nginx Proxy Manager, for each subdomain create a proxy host:
+#   Forward to: <Pi IP>:8888 (or traefik:80 if NPM is on the same Docker network)
+#   Websockets: on
+#   Custom locations: none needed — Traefik handles all routing + auth.
+#
+# First-time setup:
+#   1. cp .env.example .env && fill in secrets + your domain
+#   2. docker compose up -d
+#   3. Open http://lldap.<DOMAIN> via NPM — log in as admin / $LLDAP_ADMIN_PASSWORD
+#   4. Create your users, add them to lldap_admins for lldap UI access
+#   5. Add your apps to access_control rules in deploy/authelia/configuration.yml
+#      then docker compose restart authelia
+
+networks:
+  # Shared network. Every app that Traefik should route to must join this network
+  # and add traefik.enable=true labels with their routing rules.
+  proxy:
+    external: true
+  # Internal-only network for Redis ↔ Authelia and lldap ↔ Authelia comms.
+  internal:
+    driver: bridge
+
+services:
+  # ---------------------------------------------------------------------------
+  # Reverse proxy — routes all *.DOMAIN traffic to apps on the proxy network.
+  # NPM (port 443) SSL-terminates and forwards each subdomain to this port (8888).
+  # ---------------------------------------------------------------------------
+  traefik:
+    image: traefik:v3
+    command:
+      - --api.insecure=true
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      # Only route containers on the 'proxy' network so internal services
+      # (Redis, lldap without a label) are never accidentally exposed.
+      - --providers.docker.network=proxy
+      - --entrypoints.web.address=:80
+      # Trust X-Forwarded-* headers from NPM (the upstream SSL terminator).
+      - --entrypoints.web.forwardedHeaders.trustedIPs=0.0.0.0/0
+    ports:
+      - "8888:80"    # NPM → this port; or use traefik:80 if NPM is on Docker proxy network
+      - "8889:8080"  # Traefik dashboard (internal only; do not expose publicly)
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - proxy
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Auth portal — forwardAuth middleware for all protected proxy hosts.
+  # ---------------------------------------------------------------------------
+  authelia:
+    image: authelia/authelia:4
+    volumes:
+      - ./deploy/authelia/configuration.yml:/config/configuration.yml:ro
+      - authelia_data:/data
+    environment:
+      # Secrets — must be at least 32 chars each.
+      AUTHELIA_SESSION_SECRET: ${AUTHELIA_SESSION_SECRET}
+      AUTHELIA_STORAGE_ENCRYPTION_KEY: ${AUTHELIA_STORAGE_ENCRYPTION_KEY}
+      # Passed to configuration.yml Go templates.
+      DOMAIN: ${DOMAIN}
+      LLDAP_BASE_DN: ${LLDAP_BASE_DN:-dc=homelab,dc=local}
+      # lldap bind password (LDAP_ADMIN_PASSWORD env var read directly by Authelia
+      # as AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD).
+      AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD: ${LLDAP_ADMIN_PASSWORD}
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      - "traefik.http.routers.authelia.rule=Host(`auth.${DOMAIN}`)"
+      - traefik.http.routers.authelia.entrypoints=web
+      - traefik.http.services.authelia.loadbalancer.server.port=9091
+      # Define the forwardAuth middleware that all other services reference.
+      # Apps on a different compose project use: authelia@docker
+      - traefik.http.middlewares.authelia.forwardauth.address=http://authelia:9091/api/authz/forward-auth
+      - traefik.http.middlewares.authelia.forwardauth.trustForwardHeader=true
+      - traefik.http.middlewares.authelia.forwardauth.authResponseHeaders=Remote-User,Remote-Name,Remote-Groups,Remote-Email
+    networks:
+      - proxy
+      - internal
+    depends_on:
+      - redis
+      - lldap
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # User directory — lightweight LDAP; users and groups managed here.
+  # ---------------------------------------------------------------------------
+  lldap:
+    image: lldap/lldap:stable
+    environment:
+      LLDAP_JWT_SECRET: ${LLDAP_JWT_SECRET}
+      LLDAP_LDAP_BASE_DN: ${LLDAP_BASE_DN:-dc=homelab,dc=local}
+      LLDAP_LDAP_USER_PASS: ${LLDAP_ADMIN_PASSWORD}
+    volumes:
+      - lldap_data:/data
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      - "traefik.http.routers.lldap.rule=Host(`lldap.${DOMAIN}`)"
+      - traefik.http.routers.lldap.entrypoints=web
+      # Protected: only lldap_admins group members can access the lldap UI.
+      - traefik.http.routers.lldap.middlewares=authelia
+      - traefik.http.services.lldap.loadbalancer.server.port=17170
+    networks:
+      - proxy
+      - internal
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Session store — Authelia uses Redis for session state.
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis_data:/data
+    networks:
+      - internal
+    restart: unless-stopped
+
+volumes:
+  authelia_data:
+  lldap_data:
+  redis_data:
