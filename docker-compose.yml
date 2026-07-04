@@ -1,25 +1,56 @@
 # homelab-auth — shared SSO stack for the homelab.
-# Runs Traefik (internal router), Authelia (auth portal), lldap (user directory), Redis.
+# Runs Authelia (auth portal), lldap (user directory), Redis (sessions).
+# Nginx Proxy Manager (NPM) is the only reverse proxy in this topology — there
+# is no internal router between NPM and these containers. NPM must join the
+# `proxy` network below and reach each service by its Compose service name
+# (e.g. `authelia`, `lldap`) — none of these containers publish ports to the
+# host, so nothing here is reachable except through NPM.
 #
 # Prerequisites — run once before first `docker compose up`:
 #   docker network create proxy
+#   Then join NPM's own container to it — either add `networks: [proxy]` to
+#   NPM's docker-compose.yml if it's Compose-managed, or
+#   `docker network connect proxy <npm-container-name>` for an existing one.
+#   This is REQUIRED, not optional — `proxy` is declared external below, so
+#   Compose refuses to start any service listing it if it doesn't exist yet.
 #
 # NPM integration — in Nginx Proxy Manager, for each subdomain create a proxy host:
-#   Forward to: <Pi IP>:8888 (or traefik:80 if NPM is on the same Docker network)
+#   Forward Hostname / IP: the service's Compose name (`authelia`, `lldap`, …)
+#     — resolvable because NPM shares the `proxy` network with them
+#   Forward port: that service's own port (9091 for Authelia, 17170 for lldap, …)
 #   Websockets: on
-#   Custom locations: none needed — Traefik handles all routing + auth.
+#   Protected apps (forwardAuth-style, e.g. lldap's own UI, OpenLedger, Grafana):
+#     add an auth_request snippet — see README.md "Adding an app" / DEPLOY.md
+#     for the exact snippet AND an important placement caveat (nginx's
+#     proxy_set_header inheritance means these directives may need to live in
+#     NPM's "Custom Locations" tab, not the generic "Advanced" tab — verify
+#     the Remote-* headers actually reach the backend, don't assume).
 #
 # First-time setup:
 #   1. cp .env.example .env && fill in secrets + your domain
-#   2. docker compose up -d
-#   3. Open http://lldap.<DOMAIN> via NPM — log in as admin / $LLDAP_ADMIN_PASSWORD
-#   4. Create your users, add them to lldap_admins for lldap UI access
-#   5. Add your apps to access_control rules in deploy/authelia/configuration.yml
-#      then docker compose restart authelia
+#   2. Generate the OIDC signing key (required before first start — Authelia
+#      won't come up without it, and Docker will silently create a directory
+#      in its place if the file is missing when the bind mount is created):
+#        openssl genrsa -out deploy/authelia/oidc-signing-key.pem 4096
+#   3. docker network create proxy && join NPM to it (see Prerequisites above)
+#   4. docker compose up -d
+#   5. Open http://lldap.<DOMAIN> via NPM — log in as admin / $LLDAP_ADMIN_PASSWORD
+#   6. Create your users, add them to lldap_admins for lldap UI access
+#   7. For forwardAuth-protected apps: add access_control rules in
+#      deploy/authelia/configuration.yml, then docker compose restart authelia,
+#      then add the auth_request snippet in that app's NPM proxy host
+#   8. For OIDC relying-party apps (FaturaCloud, and others later): register
+#      a client under identity_providers.oidc.clients in configuration.yml
+#      (fatura-cloud is already there as a template) — see that file's
+#      comments for the client_secret hash generation command
 
 networks:
-  # Shared network. Every app that Traefik should route to must join this network
-  # and add traefik.enable=true labels with their routing rules.
+  # Required. NPM joins this network too (see Prerequisites above) and
+  # resolves every service below by its Compose service name — this is the
+  # only way anything in this stack is reachable, since nothing publishes a
+  # host port. Without NPM sharing this network, only same-network containers
+  # (Authelia ↔ lldap ↔ Redis, already covered by `internal` below) could
+  # reach each other; NPM specifically needs `proxy`.
   proxy:
     external: true
   # Internal-only network for Redis ↔ Authelia and lldap ↔ Authelia comms.
@@ -28,59 +59,37 @@ networks:
 
 services:
   # ---------------------------------------------------------------------------
-  # Reverse proxy — routes all *.DOMAIN traffic to apps on the proxy network.
-  # NPM (port 443) SSL-terminates and forwards each subdomain to this port (8888).
-  # ---------------------------------------------------------------------------
-  traefik:
-    image: traefik:v3
-    command:
-      - --api.insecure=true
-      - --providers.docker=true
-      - --providers.docker.exposedbydefault=false
-      # Only route containers on the 'proxy' network so internal services
-      # (Redis, lldap without a label) are never accidentally exposed.
-      - --providers.docker.network=proxy
-      - --entrypoints.web.address=:80
-      # Trust X-Forwarded-* headers from NPM (the upstream SSL terminator).
-      - --entrypoints.web.forwardedHeaders.trustedIPs=0.0.0.0/0
-    ports:
-      - "8888:80"    # NPM → this port; or use traefik:80 if NPM is on Docker proxy network
-      - "8889:8080"  # Traefik dashboard (internal only; do not expose publicly)
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    networks:
-      - proxy
-    restart: unless-stopped
-
-  # ---------------------------------------------------------------------------
-  # Auth portal — forwardAuth middleware for all protected proxy hosts.
+  # Auth portal — session/login UI, forwardAuth verification endpoint (for
+  # apps NPM protects via auth_request), and the OIDC provider (for apps that
+  # implement their own OIDC client, e.g. FaturaCloud).
   # ---------------------------------------------------------------------------
   authelia:
     image: authelia/authelia:4
     volumes:
       - ./deploy/authelia/configuration.yml:/config/configuration.yml:ro
+      - ./deploy/authelia/oidc-signing-key.pem:/config/oidc-signing-key.pem:ro
       - authelia_data:/data
     environment:
       # Secrets — must be at least 32 chars each.
       AUTHELIA_SESSION_SECRET: ${AUTHELIA_SESSION_SECRET}
       AUTHELIA_STORAGE_ENCRYPTION_KEY: ${AUTHELIA_STORAGE_ENCRYPTION_KEY}
+      # OIDC provider — signs/verifies tokens issued to relying-party apps
+      # (FaturaCloud, later others). See configuration.yml's identity_providers
+      # section and deploy/authelia/README.md for how to generate both.
+      AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET: ${AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET}
+      # Hashed client secret for the FaturaCloud OIDC client (configuration.yml
+      # references this by env var name, not the plaintext secret).
+      OIDC_FATURA_CLOUD_CLIENT_SECRET_HASH: ${OIDC_FATURA_CLOUD_CLIENT_SECRET_HASH}
       # Passed to configuration.yml Go templates.
       DOMAIN: ${DOMAIN}
       LLDAP_BASE_DN: ${LLDAP_BASE_DN:-dc=homelab,dc=local}
       # lldap bind password (LDAP_ADMIN_PASSWORD env var read directly by Authelia
       # as AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD).
       AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD: ${LLDAP_ADMIN_PASSWORD}
-    labels:
-      - traefik.enable=true
-      - traefik.docker.network=proxy
-      - "traefik.http.routers.authelia.rule=Host(`auth.${DOMAIN}`)"
-      - traefik.http.routers.authelia.entrypoints=web
-      - traefik.http.services.authelia.loadbalancer.server.port=9091
-      # Define the forwardAuth middleware that all other services reference.
-      # Apps on a different compose project use: authelia@docker
-      - traefik.http.middlewares.authelia.forwardauth.address=http://authelia:9091/api/authz/forward-auth
-      - traefik.http.middlewares.authelia.forwardauth.trustForwardHeader=true
-      - traefik.http.middlewares.authelia.forwardauth.authResponseHeaders=Remote-User,Remote-Name,Remote-Groups,Remote-Email
+    # No `ports:` — reachable only via NPM on the `proxy` network as
+    # `authelia:9091`. Do not publish this to the host: it's the directory's
+    # auth portal and would otherwise be reachable, unauthenticated, by
+    # anything on the LAN.
     networks:
       - proxy
       - internal
@@ -100,14 +109,11 @@ services:
       LLDAP_LDAP_USER_PASS: ${LLDAP_ADMIN_PASSWORD}
     volumes:
       - lldap_data:/data
-    labels:
-      - traefik.enable=true
-      - traefik.docker.network=proxy
-      - "traefik.http.routers.lldap.rule=Host(`lldap.${DOMAIN}`)"
-      - traefik.http.routers.lldap.entrypoints=web
-      # Protected: only lldap_admins group members can access the lldap UI.
-      - traefik.http.routers.lldap.middlewares=authelia
-      - traefik.http.services.lldap.loadbalancer.server.port=17170
+    # No `ports:` — reachable only via NPM on the `proxy` network as
+    # `lldap:17170`. This is the directory admin UI: publishing it to the
+    # host would let anything on the LAN reach it directly, bypassing the
+    # auth_request/lldap_admins gate entirely (that gate only applies to
+    # requests that go through NPM).
     networks:
       - proxy
       - internal

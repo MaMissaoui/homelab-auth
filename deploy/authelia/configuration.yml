@@ -68,10 +68,98 @@ notifier:
     filename: "/data/notifications.txt"
 
 # ---------------------------------------------------------------------------
+# OpenID Connect 1.0 provider — for apps that implement their own OIDC
+# relying-party flow (redirect, exchange a code, verify a signed ID token)
+# instead of sitting behind an auth_request-protected NPM proxy host (see
+# access_control further down). Who can log into a given OIDC client is
+# governed by authorization_policies + that client's authorization_policy —
+# NOT by the access_control rules further down, which only apply to
+# auth_request-protected apps (e.g. lldap). Per Authelia's own docs,
+# authorization_policies restrict who can complete a login for a client but
+# are not a substitute for the client application's own access control — each
+# app should still check group membership independently (FaturaCloud does,
+# via its OIDC_ADMIN_GROUP / groups-claim check).
+#
+# This block, and access_control below, are unaffected by which reverse
+# proxy is in front (NPM directly, or previously Traefik) — Authelia's own
+# authorization decision doesn't know or care which proxy called it.
+# ---------------------------------------------------------------------------
+identity_providers:
+  oidc:
+    # Signs/verifies tokens issued by this provider itself (distinct from the
+    # per-client client_secret below). Generate with: openssl rand -hex 32
+    hmac_secret: '{{ env "AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET" }}'
+    jwks:
+      - key_id: 'main'
+        algorithm: 'RS256'
+        # PEM-encoded RSA private key, mounted read-only (see docker-compose.yml).
+        # Generate with: openssl genrsa -out deploy/authelia/oidc-signing-key.pem 4096
+        key: '{{ secret "/config/oidc-signing-key.pem" }}'
+
+    # Named policies referenced by clients' authorization_policy below.
+    authorization_policies:
+      fatura_cloud_policy:
+        default_policy: deny
+        rules:
+          - policy: one_factor
+            subject:
+              - 'group:fatura-users'
+              - 'group:admins'
+
+    # Claims exposed in the ID token when the corresponding scope is granted.
+    # "groups" is what apps read to determine role (e.g. FaturaCloud's
+    # OIDC_GROUPS_CLAIM / OIDC_ADMIN_GROUP).
+    claims_policies:
+      default:
+        id_token:
+          - 'groups'
+          - 'email'
+          - 'email_verified'
+          - 'preferred_username'
+          - 'name'
+
+    clients:
+      # -----------------------------------------------------------------
+      # FaturaCloud — https://github.com/MaMissaoui/fatura-cloud
+      #
+      # Add further app clients below following this same shape: a unique
+      # client_id, a hashed client_secret (generate with `docker run --rm
+      # authelia/authelia:4 authelia crypto hash generate pbkdf2 --random`
+      # — put the plaintext secret in that app's OIDC_CLIENT_SECRET and the
+      # hash here), its own authorization_policy (copy fatura_cloud_policy
+      # above and rename, or reuse it if the same group should gate
+      # multiple apps), and a redirect_uris entry matching that app's own
+      # OIDC callback path.
+      # -----------------------------------------------------------------
+      - client_id: 'fatura-cloud'
+        client_name: 'FaturaCloud'
+        client_secret: '{{ env "OIDC_FATURA_CLOUD_CLIENT_SECRET_HASH" }}'
+        public: false
+        authorization_policy: 'fatura_cloud_policy'
+        claims_policy: 'default'
+        redirect_uris:
+          - 'https://fatura.{{ env "DOMAIN" }}/api/auth/oidc/callback'
+        scopes:
+          - 'openid'
+          - 'profile'
+          - 'email'
+          - 'groups'
+        response_types:
+          - 'code'
+        grant_types:
+          - 'authorization_code'
+        token_endpoint_auth_method: 'client_secret_basic'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+
+# ---------------------------------------------------------------------------
 # Access control
 #
-# Add a rule here for every app you protect with the 'authelia' Traefik
-# middleware. The domain must match the Host rule in that app's Traefik labels.
+# Add a rule here for every app protected via an auth_request snippet in its
+# NPM proxy host (forwardAuth model — see README.md/DEPLOY.md for the exact
+# nginx snippet). The domain must match that app's own subdomain. OIDC
+# clients (above) do NOT need a rule here — they're gated by
+# authorization_policies instead.
 #
 # Policy levels: bypass | one_factor | two_factor
 # ---------------------------------------------------------------------------
