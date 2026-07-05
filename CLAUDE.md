@@ -41,14 +41,18 @@ base_dn: '{{ env "LLDAP_BASE_DN" | default "dc=homelab,dc=local" }}'
 
 Variable values come from `.env`. A mismatch between `DOMAIN` and the session cookie domain causes redirect loops.
 
+This template syntax is only actually rendered because `docker-compose.yml` sets `X_AUTHELIA_CONFIG_FILTERS: template` on the `authelia` service. Without it, Authelia loads the file literally — `{{ env "DOMAIN" }}` and friends pass through as-is — and fails at startup with parse errors like `invalid character "{" in host name` or an illegal-base64 decode error, not an obviously-templating-related message. If that env var is ever removed, every `{{ }}` in this file breaks silently until the next `docker compose up`.
+
 ## Required env vars
 
 Copy `.env.example` to `.env` and fill in all values before first run.
 
 - `AUTHELIA_SESSION_SECRET` and `AUTHELIA_STORAGE_ENCRYPTION_KEY` must each be **≥32 characters**. Shorter values cause silent startup failure. Generate with: `openssl rand -hex 32`
 - `AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET` — same ≥32-char requirement; signs/verifies tokens for the OIDC provider. Also requires `deploy/authelia/oidc-signing-key.pem` to exist (gitignored; `openssl genrsa -out deploy/authelia/oidc-signing-key.pem 4096`) — Authelia won't start without both once any OIDC client is configured.
+- `AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET` — same ≥32-char requirement; required because `authentication_backend.password_reset.disable` is `false`. Authelia refuses to start without it.
 - `OIDC_<APPNAME>_CLIENT_SECRET_HASH` — one per OIDC app client (e.g. `OIDC_FATURA_CLOUD_CLIENT_SECRET_HASH`), generated together with the app's own plaintext secret via `docker run --rm authelia/authelia:4 authelia crypto hash generate pbkdf2 --random`.
 - `LLDAP_BASE_DN` must match exactly between `.env` and any LDAP queries.
+- Any `AUTHELIA_*` or `X_AUTHELIA_*` env var ending in `KEY`, `SECRET`, `PASSWORD`, `TOKEN`, or `CERTIFICATE_CHAIN` is set on the `authelia` service in `docker-compose.yml` and picked up automatically by Authelia's native env-var config loader (its snake_case path becomes the config key, e.g. `AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET` → `identity_providers.oidc.hmac_secret`). **Never** reference these via `{{ env "..." }}` in `configuration.yml` — Authelia's `env` template function deliberately excludes exactly this naming pattern and always returns an empty string for it, which fails config validation in a confusing way (e.g. an "illegal base64 data" or similar decode error instead of a clear "excluded" message).
 
 ## Adding a new app (forwardAuth)
 

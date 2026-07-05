@@ -70,13 +70,24 @@ services:
       - ./deploy/authelia/oidc-signing-key.pem:/config/oidc-signing-key.pem:ro
       - authelia_data:/data
     environment:
+      # Enables Go template processing (env/secret functions) in
+      # configuration.yml — without this, {{ env "DOMAIN" }} etc. are passed
+      # through literally and Authelia fails to parse the resulting config.
+      X_AUTHELIA_CONFIG_FILTERS: template
       # Secrets — must be at least 32 chars each.
       AUTHELIA_SESSION_SECRET: ${AUTHELIA_SESSION_SECRET}
       AUTHELIA_STORAGE_ENCRYPTION_KEY: ${AUTHELIA_STORAGE_ENCRYPTION_KEY}
       # OIDC provider — signs/verifies tokens issued to relying-party apps
       # (FaturaCloud, later others). See configuration.yml's identity_providers
       # section and deploy/authelia/README.md for how to generate both.
+      # Read directly by Authelia's native env-var config loader (this path's
+      # snake_case env-var name), NOT via a Go template in configuration.yml —
+      # the `env` template function refuses to return any AUTHELIA_*_SECRET
+      # variable, so templating it there would always come back empty.
       AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET: ${AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET}
+      # Required once password_reset isn't disabled. Same env-var-injection
+      # mechanism as above, not a config-file template.
+      AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET: ${AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET}
       # Hashed client secret for the FaturaCloud OIDC client (configuration.yml
       # references this by env var name, not the plaintext secret).
       OIDC_FATURA_CLOUD_CLIENT_SECRET_HASH: ${OIDC_FATURA_CLOUD_CLIENT_SECRET_HASH}

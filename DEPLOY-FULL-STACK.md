@@ -24,7 +24,7 @@ that do use that pattern (see homelab-auth's `README.md`).
 
 Full detail: [`DEPLOY.md`](DEPLOY.md). Summary:
 
-1. `cp .env.example .env`, fill in `DOMAIN`, lldap secrets, `AUTHELIA_SESSION_SECRET`, `AUTHELIA_STORAGE_ENCRYPTION_KEY`, `AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET` (`DEPLOY.md` step 1).
+1. `cp .env.example .env`, fill in `DOMAIN`, lldap secrets, `AUTHELIA_SESSION_SECRET`, `AUTHELIA_STORAGE_ENCRYPTION_KEY`, `AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET`, `AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET` (`DEPLOY.md` step 1).
 2. `docker network create proxy`, then join NPM to it — add `networks: [proxy]` to NPM's own compose file and recreate it, or `docker network connect proxy <npm-container>` if it's already running (`DEPLOY.md` step 2). **Required**: `proxy` is declared external, so nothing in this stack starts without it existing first.
 3. Generate the OIDC signing key: `openssl genrsa -out deploy/authelia/oidc-signing-key.pem 4096` (`DEPLOY.md` step 3b) — required, Authelia won't start without it.
 4. Generate the FaturaCloud OIDC client secret + hash: `docker run --rm authelia/authelia:4 authelia crypto hash generate pbkdf2 --random` (`DEPLOY.md` step 3b). **Keep the plaintext** — it's needed in Part 2, step 1. The hash goes in this repo's `.env` as `OIDC_FATURA_CLOUD_CLIENT_SECRET_HASH`.

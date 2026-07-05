@@ -47,7 +47,7 @@ session:
       # Root domain so the cookie is shared across all *.DOMAIN subdomains.
       domain: '{{ env "DOMAIN" }}'
       authelia_url: 'https://auth.{{ env "DOMAIN" }}'
-      default_redirect_url: 'https://{{ env "DOMAIN" }}'
+      default_redirection_url: 'https://{{ env "DOMAIN" }}'
   redis:
     host: redis
     port: 6379
@@ -86,15 +86,20 @@ notifier:
 # ---------------------------------------------------------------------------
 identity_providers:
   oidc:
-    # Signs/verifies tokens issued by this provider itself (distinct from the
-    # per-client client_secret below). Generate with: openssl rand -hex 32
-    hmac_secret: '{{ env "AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET" }}'
+    # hmac_secret is intentionally NOT set here. It's supplied via the
+    # AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET env var (docker-compose.yml)
+    # through Authelia's native env-var config loader — the `env` template
+    # function excludes AUTHELIA_*_SECRET variables on purpose, so templating
+    # it here would always resolve to an empty string.
     jwks:
       - key_id: 'main'
         algorithm: 'RS256'
         # PEM-encoded RSA private key, mounted read-only (see docker-compose.yml).
         # Generate with: openssl genrsa -out deploy/authelia/oidc-signing-key.pem 4096
-        key: '{{ secret "/config/oidc-signing-key.pem" }}'
+        # mindent+msquote (not a bare quoted string) is required: the raw PEM
+        # is multi-line, and substituting it into a single-quoted scalar lets
+        # YAML fold its newlines into spaces, corrupting the key silently.
+        key: {{ secret "/config/oidc-signing-key.pem" | mindent 10 "|" | msquote }}
 
     # Named policies referenced by clients' authorization_policy below.
     authorization_policies:

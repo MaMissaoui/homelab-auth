@@ -35,6 +35,7 @@ Edit `.env`:
 | `AUTHELIA_SESSION_SECRET` | Random ≥32 chars. `openssl rand -hex 32` |
 | `AUTHELIA_STORAGE_ENCRYPTION_KEY` | Random ≥32 chars. `openssl rand -hex 32` |
 | `AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET` | Random ≥32 chars. `openssl rand -hex 32`. Signs/verifies tokens for the OIDC provider (used by apps like FaturaCloud that authenticate via OIDC instead of forwardAuth) — see step 3b. |
+| `AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET` | Random ≥32 chars. `openssl rand -hex 32`. Required because password reset isn't disabled; signs the reset-password identity-verification JWT. |
 | `OIDC_FATURA_CLOUD_CLIENT_SECRET_HASH` | Hashed client secret for the `fatura-cloud` OIDC client — generated in step 3b, not typed by hand. |
 
 ---
