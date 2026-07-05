@@ -68,7 +68,7 @@ services:
     volumes:
       - ./deploy/authelia/configuration.yml:/config/configuration.yml:ro
       - ./deploy/authelia/oidc-signing-key.pem:/config/oidc-signing-key.pem:ro
-      - authelia_data:/data
+      - ./data/authelia:/data
     environment:
       # Enables Go template processing (env/secret functions) in
       # configuration.yml — without this, {{ env "DOMAIN" }} etc. are passed
@@ -119,7 +119,7 @@ services:
       LLDAP_LDAP_BASE_DN: ${LLDAP_BASE_DN:-dc=homelab,dc=local}
       LLDAP_LDAP_USER_PASS: ${LLDAP_ADMIN_PASSWORD}
     volumes:
-      - lldap_data:/data
+      - ./data/lldap:/data
     # No `ports:` — reachable only via NPM on the `proxy` network as
     # `lldap:17170`. This is the directory admin UI: publishing it to the
     # host would let anything on the LAN reach it directly, bypassing the
@@ -136,12 +136,7 @@ services:
   redis:
     image: redis:7-alpine
     volumes:
-      - redis_data:/data
+      - ./data/redis:/data
     networks:
       - internal
     restart: unless-stopped
-
-volumes:
-  authelia_data:
-  lldap_data:
-  redis_data:

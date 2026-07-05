@@ -19,6 +19,10 @@ Two Docker networks are defined:
 - `proxy` — external network, **required**. Every service (Authelia, lldap, and any app) joins it, and NPM must too (`docker network connect proxy <npm-container>`, or add `networks: [proxy]` to NPM's own compose file) — this is the *only* way NPM reaches anything, since nothing publishes a host port. Since `proxy` is declared `external: true`, Compose refuses to start any service referencing it if `docker network create proxy` hasn't been run first — this is a real, sharp failure mode, not a nice-to-have.
 - `internal` — defined in `docker-compose.yml`; used only by Authelia, lldap, and Redis.
 
+## Persistent data
+
+Authelia, lldap, and Redis each bind-mount `./data/<service>` (e.g. `./data/authelia`) rather than a named Docker volume — this keeps the SQLite DB, lldap directory data, and Redis dump alongside the repo checkout on the Pi for easy inspection/backup (e.g. `tar czf backup.tgz data/`). `data/` is gitignored — never commit it, it holds session/password material. Stop the stack (`docker compose down`, no `-v` needed since these aren't named volumes) before backing up to get a consistent snapshot.
+
 ## Operational commands
 
 ```bash

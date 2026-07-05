@@ -1,3 +1,4 @@
 .env
 .DS_Store
 deploy/authelia/oidc-signing-key.pem
+data/
