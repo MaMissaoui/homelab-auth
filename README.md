@@ -1,5 +1,12 @@
 # homelab-auth
 
+> **Superseded — this repo is archived.** Since 2026-07-05 the homelab SSO stack
+> runs **Authentik** (database in the shared Postgres) and lives in
+> [MaMissaoui/homelab](https://github.com/MaMissaoui/homelab) under
+> [`apps/homelab-auth`](https://github.com/MaMissaoui/homelab/tree/main/apps/homelab-auth),
+> deployed by that repo's Ansible. The Authelia + lldap setup below is kept for
+> history only and no longer matches what runs.
+
 Shared SSO stack for the homelab. One login across all your self-hosted apps.
 
 ## What's included
